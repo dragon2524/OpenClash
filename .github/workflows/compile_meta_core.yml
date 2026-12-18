@@ -1,5 +1,8 @@
 name: Compile The New Clash Core
 
+permissions:
+  contents: write
+
 on:
   schedule:
     - cron: "0 20 * * 1,3,5,6"

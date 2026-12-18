@@ -1,5 +1,8 @@
 name: Update Third-Party Resources
 
+permissions:
+  contents: write
+
 on:
   schedule:
     - cron: '30 0 */3 * *'

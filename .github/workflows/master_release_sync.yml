@@ -1,4 +1,8 @@
 name: Sync Core and Package to Master When release
+
+permissions:
+  contents: write
+
 on:
   push:
     tags:

@@ -1,6 +1,9 @@
 
 name: Compile The New Version OpenClash
 
+permissions:
+  contents: write
+
 on: 
   push:
     branches:
