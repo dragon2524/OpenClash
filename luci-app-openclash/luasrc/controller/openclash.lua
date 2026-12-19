@@ -125,6 +125,17 @@ else
 	meta_core_path="/tmp/etc/openclash/core/clash_meta"
 end
 
+-- 把任意值安全地包进 shell 单引号（' → '\''），
+-- 用于所有会把 HTTP 表单值 / 远端响应内容拼进命令行的位置
+local function shell_quote(s)
+	return "'" .. tostring(s or ""):gsub("'", "'\\''") .. "'"
+end
+
+-- JSON 字符串值转义（用于拼 "-d '{\"k\":\"...\"}'" 的请求体）
+local function json_escape(s)
+	return (tostring(s or ""):gsub('[\\"]', "\\%0"):gsub("[%c]", " "))
+end
+
 local function is_running()
 	return luci.sys.call("pidof clash >/dev/null") == 0
 end
@@ -382,9 +393,13 @@ end
 
 function core_download()
 	local cdn_url = luci.http.formvalue("url")
+	-- 只接受 http(s) 链接，其余按“使用默认下载源”处理
+	if cdn_url and not string.match(cdn_url, "^https?://") then
+		cdn_url = nil
+	end
 	if cdn_url then
-		luci.sys.call(string.format("rm -rf /tmp/clash_last_version 2>/dev/null && bash /usr/share/openclash/clash_version.sh '%s' >/dev/null 2>&1", cdn_url))
-		luci.sys.call(string.format("bash /usr/share/openclash/openclash_core.sh 'Meta' '%s' >/dev/null 2>&1 &", cdn_url))
+		luci.sys.call(string.format("rm -rf /tmp/clash_last_version 2>/dev/null && bash /usr/share/openclash/clash_version.sh %s >/dev/null 2>&1", shell_quote(cdn_url)))
+		luci.sys.call(string.format("bash /usr/share/openclash/openclash_core.sh 'Meta' %s >/dev/null 2>&1 &", shell_quote(cdn_url)))
 	else
 		luci.sys.call("rm -rf /tmp/clash_last_version 2>/dev/null && bash /usr/share/openclash/clash_version.sh >/dev/null 2>&1")
 		luci.sys.call("bash /usr/share/openclash/openclash_core.sh 'Meta' >/dev/null 2>&1 &")
@@ -394,7 +409,11 @@ end
 
 function download_rule()
 	local filename = luci.http.formvalue("filename")
-	local state = luci.sys.call(string.format('/usr/share/openclash/openclash_download_rule_list.sh "%s" >/dev/null 2>&1',filename))
+	-- 与下载脚本的退出码约定保持一致：0=失败，1=成功，2=无变化
+	if not filename or filename == "" then
+		return 0
+	end
+	local state = luci.sys.call(string.format('/usr/share/openclash/openclash_download_rule_list.sh %s >/dev/null 2>&1', shell_quote(filename)))
 	return state
 end
 
@@ -432,7 +451,7 @@ function action_update_config()
         return
     end
     
-    local update_result = luci.sys.call(string.format("/usr/share/openclash/openclash.sh '%s' >/dev/null 2>&1", filename))
+    local update_result = luci.sys.call(string.format("/usr/share/openclash/openclash.sh %s >/dev/null 2>&1", shell_quote(filename)))
     
     if update_result == 0 then
         luci.http.write_json({
@@ -497,7 +516,7 @@ local function dler_login()
 	local email = uci:get("openclash", "config", "dler_email")
 	local passwd = uci:get("openclash", "config", "dler_passwd")
 	if email and passwd then
-		info = luci.sys.exec(string.format("curl -sL -H 'Content-Type: application/json' -d '{\"email\":\"%s\", \"passwd\":\"%s\"}' -X POST https://dler.cloud/api/v1/login", email, passwd))
+		info = luci.sys.exec(string.format("curl -sL -H 'Content-Type: application/json' -d '{\"email\":\"%s\", \"passwd\":\"%s\"}' -X POST https://dler.cloud/api/v1/login", json_escape(email), json_escape(passwd)))
 		if info then
 			info = json.parse(info)
 		end
@@ -505,7 +524,7 @@ local function dler_login()
 			token = info.data.token
 			uci:set("openclash", "config", "dler_token", token)
 			uci:commit("openclash")
-			get_sub = string.format("curl -sL -H 'Content-Type: application/json' -d '{\"access_token\":\"%s\"}' -X POST https://dler.cloud/api/v1/managed/clash -o %s", token, sub_path)
+			get_sub = string.format("curl -sL -H 'Content-Type: application/json' -d '{\"access_token\":\"%s\"}' -X POST https://dler.cloud/api/v1/managed/clash -o %s", json_escape(token), shell_quote(sub_path))
 			luci.sys.exec(get_sub)
 			sub_info = fs.readfile(sub_path)
 			if sub_info then
@@ -523,11 +542,11 @@ local function dler_login()
 							end
 						end)
 						if sub_match then break end
-						luci.sys.exec(string.format('sid=$(uci -q add openclash config_subscribe) && uci -q set openclash."$sid".name="Dler Cloud - %s" && uci -q set openclash."$sid".address="%s"', v, sub_info[v]))
+						luci.sys.exec(string.format('sid=$(uci -q add openclash config_subscribe) && uci -q set openclash."$sid".name="Dler Cloud - %s" && uci -q set openclash."$sid".address=%s', v, shell_quote(sub_info[v])))
 						uci:commit("openclash")
 						break
 					end
-					luci.sys.exec(string.format('curl -sL -m 3 --retry 2 --user-agent "clash" "%s" -o "/etc/openclash/config/Dler Cloud - %s.yaml" >/dev/null 2>&1', sub_info[v], v))
+					luci.sys.exec(string.format('curl -sL -m 3 --retry 2 --user-agent "clash" %s -o "/etc/openclash/config/Dler Cloud - %s.yaml" >/dev/null 2>&1', shell_quote(sub_info[v]), v))
 				end
 			end
 			return info.ret
@@ -791,16 +810,18 @@ function sub_info_get()
 		if not sub_url then
 			sub_info = "No Sub Info Found"
 		else
-			info = luci.sys.exec(string.format("curl -sLI -X GET -m 10 -w 'http_code='%%{http_code} -H 'User-Agent: %s' '%s'", sub_ua, sub_url))
+			info = luci.sys.exec(string.format("curl -sLI -X GET -m 10 -w 'http_code='%%{http_code} -H 'User-Agent: %s' %s", shell_quote(sub_ua), shell_quote(sub_url)))
 			if not info or tonumber(string.sub(string.match(info, "http_code=%d+"), 11, -1)) ~= 200 then
-				info = luci.sys.exec(string.format("curl -sLI -X GET -m 10 -w 'http_code='%%{http_code} -H 'User-Agent: Quantumultx' '%s'", sub_url))
+				info = luci.sys.exec(string.format("curl -sLI -X GET -m 10 -w 'http_code='%%{http_code} -H 'User-Agent: Quantumultx' %s", shell_quote(sub_url)))
 			end
 			if info then
 				http_code=string.sub(string.match(info, "http_code=%d+"), 11, -1)
 				if tonumber(http_code) == 200 then
 					info = string.lower(info)
 					if string.find(info, "subscription%-userinfo") then
-						info = luci.sys.exec("echo '%s' |grep 'subscription-userinfo'" %info)
+						-- 只在 Lua 里取含 subscription-userinfo 的那一行，
+						-- 不再把机场返回的响应体拼进 shell 命令
+						info = string.match(info, "[^\r\n]*subscription%-userinfo[^\r\n]*") or ""
 						upload = string.sub(string.match(info, "upload=%d+"), 8, -1) or nil
 						download = string.sub(string.match(info, "download=%d+"), 10, -1) or nil
 						total = tonumber(string.format("%.1f",string.sub(string.match(info, "total=%d+"), 7, -1))) or nil
@@ -915,6 +936,12 @@ function action_switch_rule_mode()
     local dase = dase() or ""
     local cn_port = cn_port()
     mode = luci.http.formvalue("rule_mode")
+
+    -- 只允许 mihomo 支持的四种模式，避免表单值被拼进命令行/JSON
+    if not mode or not ({rule = true, global = true, direct = true, script = true})[mode] then
+        luci.http.status(400, "Invalid Rule Mode")
+        return
+    end
 
     if is_running() then
 		if not daip or not cn_port then luci.http.status(500, "Switch Faild") return end
