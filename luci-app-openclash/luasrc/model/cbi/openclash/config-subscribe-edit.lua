@@ -112,12 +112,16 @@ o = s:option(ListValue, "template", translate("Template Name"))
 o.rmempty     = true
 o:depends("sub_convert", "1")
 file = io.open("/usr/share/openclash/res/sub_ini.list", "r");
-for l in file:lines() do
-	if l ~= "" and l ~= nil then
-		o:value(string.sub(luci.sys.exec(string.format("echo '%s' |awk -F ',' '{print $1}' 2>/dev/null",l)),1,-2))
+if file then
+	for raw_line in file:lines() do
+		-- 取逗号前的字段，用 Lua 直接解析，避免把文件内容拼进 shell 命令
+		local l = raw_line:gsub("\r$", "")
+		if l ~= "" then
+			o:value(string.match(l, "^([^,]*)") or l)
+		end
 	end
+	file:close()
 end
-file:close()
 o:value("0", translate("Custom Template"))
 
 ---- Custom Template

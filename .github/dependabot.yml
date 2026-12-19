@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # 本仓库只包含 LuCI 插件与编译流水线，无 npm/pip 依赖
+  # 编译所用的第三方源码由 update_third_party_resources.yml 主动拉取，不在 Dependabot 范围
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "03:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5

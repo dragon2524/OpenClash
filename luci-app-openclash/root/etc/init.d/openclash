@@ -286,7 +286,10 @@ start_fail()
 {
    kill_clash
    stop
-   exit 0
+   # stop_service 会清空 /tmp/openclash_start.log，失败信息必须写在 stop 之后
+   LOG_OUT "OpenClash Start Failed, Please Check The Log..."
+   echo "OpenClash Start Failed, Please Check The Log!"
+   exit 1
 }
 
 #获取订阅配置
@@ -3032,7 +3035,22 @@ start_service()
       rm -rf /tmp/yaml_*
    } >/dev/null 2>&1
 
-   echo "OpenClash Already Start!"
+   # procd 是异步拉起核心的，等一小段确认进程真的起来了，
+   # 避免启动失败也打印成功、退出码恒为 0
+   start_wait=0
+   while [ -z "$(pidof clash)" ] && [ "$start_wait" -lt 5 ]; do
+      sleep 1
+      let start_wait++
+   done
+
+   if [ -n "$(pidof clash)" ]; then
+      echo "OpenClash Start Successful!"
+      return 0
+   else
+      LOG_OUT "OpenClash Start Failed, Please Check The Log..."
+      echo "OpenClash Start Failed, Please Check The Log!"
+      return 1
+   fi
 }
 
 stop_service()

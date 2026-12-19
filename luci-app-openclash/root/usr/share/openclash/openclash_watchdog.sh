@@ -296,7 +296,7 @@ done >/dev/null 2>&1
          done >/dev/null 2>&1
       fi
       #add
-      if [ -s "$upnp_lease_file" ] && [ -n "$(iptables --line-numbers -t nat -xnvL openclash_upnp 2>/dev/null)"] || [ -n "$(nft list chain inet fw4 openclash_upnp 2>/dev/null)"]; then
+      if [ -s "$upnp_lease_file" ] && [ -n "$(iptables --line-numbers -t nat -xnvL openclash_upnp 2>/dev/null)" ] || [ -n "$(nft list chain inet fw4 openclash_upnp 2>/dev/null)" ]; then
          cat "$upnp_lease_file" |while read -r line
          do
             if [ -n "$line" ]; then

@@ -1,4 +1,8 @@
 name: Sync Core and Package to Master When release
+
+permissions:
+  contents: write
+
 on:
   push:
     tags:
@@ -6,7 +10,31 @@ on:
   workflow_dispatch:
   
 jobs:
+  # 分支守卫：本仓库可能只保留 master，缺少 dev/core/package 时直接跳过，避免 checkout 失败
+  check-branch:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - name: Check required branch exists
+        id: check
+        env:
+          REQUIRED_BRANCHES: core package
+        run: |
+          ready=true
+          for b in $REQUIRED_BRANCHES; do
+            if git -c http.extraheader="AUTHORIZATION: bearer ${{ secrets.GITHUB_TOKEN }}" ls-remote --exit-code --heads "https://github.com/${{ github.repository }}.git" "$b" >/dev/null 2>&1; then
+              echo "分支 $b 存在"
+            else
+              echo "::warning::分支 $b 不存在，跳过本工作流（该仓库可能只有 master）"
+              ready=false
+            fi
+          done
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+
   Sync_core_to_master:
+    needs: check-branch
+    if: needs.check-branch.outputs.ready == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Apt Update
@@ -17,7 +45,7 @@ jobs:
           sudo apt-get -y install git
 
       - name: Clone OpenClash Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: core
 
@@ -40,7 +68,7 @@ jobs:
           fi
 
       - name: Clone OpenClash Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: package
 
