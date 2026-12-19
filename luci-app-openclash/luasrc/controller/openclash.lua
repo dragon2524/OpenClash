@@ -125,6 +125,17 @@ else
 	meta_core_path="/tmp/etc/openclash/core/clash_meta"
 end
 
+-- 把任意值安全地包进 shell 单引号（' → '\''），
+-- 用于所有会把 HTTP 表单值 / 远端响应内容拼进命令行的位置
+local function shell_quote(s)
+	return "'" .. tostring(s or ""):gsub("'", "'\\''") .. "'"
+end
+
+-- JSON 字符串值转义（用于拼 "-d '{\"k\":\"...\"}'" 的请求体）
+local function json_escape(s)
+	return (tostring(s or ""):gsub('[\\"]', "\\%0"):gsub("[%c]", " "))
+end
+
 local function is_running()
 	return luci.sys.call("pidof clash >/dev/null") == 0
 end
@@ -336,7 +347,7 @@ local function coreup()
 	uci:commit("openclash")
 	local type = luci.http.formvalue("core_type")
 	luci.sys.call("rm -rf /tmp/*_last_version 2>/dev/null && bash /usr/share/openclash/clash_version.sh >/dev/null 2>&1")
-	return luci.sys.call(string.format("/usr/share/openclash/openclash_core.sh '%s' >/dev/null 2>&1 &", type))
+	return luci.sys.call(string.format("/usr/share/openclash/openclash_core.sh %s >/dev/null 2>&1 &", shell_quote(type)))
 end
 
 local function corever()
@@ -382,9 +393,13 @@ end
 
 function core_download()
 	local cdn_url = luci.http.formvalue("url")
+	-- 只接受 http(s) 链接，其余按“使用默认下载源”处理
+	if cdn_url and not string.match(cdn_url, "^https?://") then
+		cdn_url = nil
+	end
 	if cdn_url then
-		luci.sys.call(string.format("rm -rf /tmp/clash_last_version 2>/dev/null && bash /usr/share/openclash/clash_version.sh '%s' >/dev/null 2>&1", cdn_url))
-		luci.sys.call(string.format("bash /usr/share/openclash/openclash_core.sh 'Meta' '%s' >/dev/null 2>&1 &", cdn_url))
+		luci.sys.call(string.format("rm -rf /tmp/clash_last_version 2>/dev/null && bash /usr/share/openclash/clash_version.sh %s >/dev/null 2>&1", shell_quote(cdn_url)))
+		luci.sys.call(string.format("bash /usr/share/openclash/openclash_core.sh 'Meta' %s >/dev/null 2>&1 &", shell_quote(cdn_url)))
 	else
 		luci.sys.call("rm -rf /tmp/clash_last_version 2>/dev/null && bash /usr/share/openclash/clash_version.sh >/dev/null 2>&1")
 		luci.sys.call("bash /usr/share/openclash/openclash_core.sh 'Meta' >/dev/null 2>&1 &")
@@ -394,7 +409,11 @@ end
 
 function download_rule()
 	local filename = luci.http.formvalue("filename")
-	local state = luci.sys.call(string.format('/usr/share/openclash/openclash_download_rule_list.sh "%s" >/dev/null 2>&1',filename))
+	-- 与下载脚本的退出码约定保持一致：0=失败，1=成功，2=无变化
+	if not filename or filename == "" then
+		return 0
+	end
+	local state = luci.sys.call(string.format('/usr/share/openclash/openclash_download_rule_list.sh %s >/dev/null 2>&1', shell_quote(filename)))
 	return state
 end
 
@@ -432,7 +451,7 @@ function action_update_config()
         return
     end
     
-    local update_result = luci.sys.call(string.format("/usr/share/openclash/openclash.sh '%s' >/dev/null 2>&1", filename))
+    local update_result = luci.sys.call(string.format("/usr/share/openclash/openclash.sh %s >/dev/null 2>&1", shell_quote(filename)))
     
     if update_result == 0 then
         luci.http.write_json({
@@ -469,7 +488,7 @@ end
 function action_one_key_update()
 	local cdn_url = luci.http.formvalue("url")
 	if cdn_url then
-		return luci.sys.call(string.format("rm -rf /tmp/*_last_version 2>/dev/null && bash /usr/share/openclash/openclash_update.sh 'one_key_update' '%s' >/dev/null 2>&1 &", cdn_url))
+		return luci.sys.call(string.format("rm -rf /tmp/*_last_version 2>/dev/null && bash /usr/share/openclash/openclash_update.sh 'one_key_update' %s >/dev/null 2>&1 &", shell_quote(cdn_url)))
 	else
 		return luci.sys.call("rm -rf /tmp/*_last_version 2>/dev/null && bash /usr/share/openclash/openclash_update.sh 'one_key_update' >/dev/null 2>&1 &")
 	end
@@ -497,7 +516,7 @@ local function dler_login()
 	local email = uci:get("openclash", "config", "dler_email")
 	local passwd = uci:get("openclash", "config", "dler_passwd")
 	if email and passwd then
-		info = luci.sys.exec(string.format("curl -sL -H 'Content-Type: application/json' -d '{\"email\":\"%s\", \"passwd\":\"%s\"}' -X POST https://dler.cloud/api/v1/login", email, passwd))
+		info = luci.sys.exec(string.format("curl -sL -H 'Content-Type: application/json' -d '{\"email\":\"%s\", \"passwd\":\"%s\"}' -X POST https://dler.cloud/api/v1/login", json_escape(email), json_escape(passwd)))
 		if info then
 			info = json.parse(info)
 		end
@@ -505,7 +524,7 @@ local function dler_login()
 			token = info.data.token
 			uci:set("openclash", "config", "dler_token", token)
 			uci:commit("openclash")
-			get_sub = string.format("curl -sL -H 'Content-Type: application/json' -d '{\"access_token\":\"%s\"}' -X POST https://dler.cloud/api/v1/managed/clash -o %s", token, sub_path)
+			get_sub = string.format("curl -sL -H 'Content-Type: application/json' -d '{\"access_token\":\"%s\"}' -X POST https://dler.cloud/api/v1/managed/clash -o %s", json_escape(token), shell_quote(sub_path))
 			luci.sys.exec(get_sub)
 			sub_info = fs.readfile(sub_path)
 			if sub_info then
@@ -523,11 +542,11 @@ local function dler_login()
 							end
 						end)
 						if sub_match then break end
-						luci.sys.exec(string.format('sid=$(uci -q add openclash config_subscribe) && uci -q set openclash."$sid".name="Dler Cloud - %s" && uci -q set openclash."$sid".address="%s"', v, sub_info[v]))
+						luci.sys.exec(string.format('sid=$(uci -q add openclash config_subscribe) && uci -q set openclash."$sid".name="Dler Cloud - %s" && uci -q set openclash."$sid".address=%s', v, shell_quote(sub_info[v])))
 						uci:commit("openclash")
 						break
 					end
-					luci.sys.exec(string.format('curl -sL -m 3 --retry 2 --user-agent "clash" "%s" -o "/etc/openclash/config/Dler Cloud - %s.yaml" >/dev/null 2>&1', sub_info[v], v))
+					luci.sys.exec(string.format('curl -sL -m 3 --retry 2 --user-agent "clash" %s -o "/etc/openclash/config/Dler Cloud - %s.yaml" >/dev/null 2>&1', shell_quote(sub_info[v]), v))
 				end
 			end
 			return info.ret
@@ -609,7 +628,7 @@ local function dler_info()
 		if info and info.ret == 200 and info.data then
 			return info.data
 		elseif info and info.msg and info.msg ~= "api error, ignore" then
-			luci.sys.exec(string.format("echo -e %s Dler Cloud Account Login Failed, The Error Info is【%s】 >> /tmp/openclash.log", os.date("%Y-%m-%d %H:%M:%S"), info.msg))
+			luci.sys.exec(string.format("echo -e %s Dler Cloud Account Login Failed, The Error Info is【%s】 >> /tmp/openclash.log", shell_quote(os.date("%Y-%m-%d %H:%M:%S")), shell_quote(info.msg)))
 			info.msg = "api error, ignore"
 			fs.writefile(path, json.stringify(info))
 		elseif info and info.msg and info.msg == "api error, ignore" then
@@ -639,11 +658,11 @@ local function dler_checkin()
 		if info and info.ret == 200 then
 			fs.unlink("/tmp/dler_info")
 			fs.writefile(path, info)
-			luci.sys.exec(string.format("echo -e %s Dler Cloud Checkin Successful, Result:【%s】 >> /tmp/openclash.log", os.date("%Y-%m-%d %H:%M:%S"), info.data.checkin))
+			luci.sys.exec(string.format("echo -e %s Dler Cloud Checkin Successful, Result:【%s】 >> /tmp/openclash.log", shell_quote(os.date("%Y-%m-%d %H:%M:%S")), shell_quote(info.data.checkin)))
 			return info
 		else
 			if info and info.msg then
-				luci.sys.exec(string.format("echo -e %s Dler Cloud Checkin Failed, Result:【%s】 >> /tmp/openclash.log", os.date("%Y-%m-%d %H:%M:%S"), info.msg))
+				luci.sys.exec(string.format("echo -e %s Dler Cloud Checkin Failed, Result:【%s】 >> /tmp/openclash.log", shell_quote(os.date("%Y-%m-%d %H:%M:%S")), shell_quote(info.msg)))
 			else
 				luci.sys.exec(string.format("echo -e %s Dler Cloud Checkin Failed! Please Check And Try Again... >> /tmp/openclash.log",os.date("%Y-%m-%d %H:%M:%S")))
 			end
@@ -791,16 +810,18 @@ function sub_info_get()
 		if not sub_url then
 			sub_info = "No Sub Info Found"
 		else
-			info = luci.sys.exec(string.format("curl -sLI -X GET -m 10 -w 'http_code='%%{http_code} -H 'User-Agent: %s' '%s'", sub_ua, sub_url))
+			info = luci.sys.exec(string.format("curl -sLI -X GET -m 10 -w 'http_code='%%{http_code} -H 'User-Agent: %s' %s", shell_quote(sub_ua), shell_quote(sub_url)))
 			if not info or tonumber(string.sub(string.match(info, "http_code=%d+"), 11, -1)) ~= 200 then
-				info = luci.sys.exec(string.format("curl -sLI -X GET -m 10 -w 'http_code='%%{http_code} -H 'User-Agent: Quantumultx' '%s'", sub_url))
+				info = luci.sys.exec(string.format("curl -sLI -X GET -m 10 -w 'http_code='%%{http_code} -H 'User-Agent: Quantumultx' %s", shell_quote(sub_url)))
 			end
 			if info then
 				http_code=string.sub(string.match(info, "http_code=%d+"), 11, -1)
 				if tonumber(http_code) == 200 then
 					info = string.lower(info)
 					if string.find(info, "subscription%-userinfo") then
-						info = luci.sys.exec("echo '%s' |grep 'subscription-userinfo'" %info)
+						-- 只在 Lua 里取含 subscription-userinfo 的那一行，
+						-- 不再把机场返回的响应体拼进 shell 命令
+						info = string.match(info, "[^\r\n]*subscription%-userinfo[^\r\n]*") or ""
 						upload = string.sub(string.match(info, "upload=%d+"), 8, -1) or nil
 						download = string.sub(string.match(info, "download=%d+"), 10, -1) or nil
 						total = tonumber(string.format("%.1f",string.sub(string.match(info, "total=%d+"), 7, -1))) or nil
@@ -915,6 +936,12 @@ function action_switch_rule_mode()
     local dase = dase() or ""
     local cn_port = cn_port()
     mode = luci.http.formvalue("rule_mode")
+
+    -- 只允许 mihomo 支持的四种模式，避免表单值被拼进命令行/JSON
+    if not mode or not ({rule = true, global = true, direct = true, script = true})[mode] then
+        luci.http.status(400, "Invalid Rule Mode")
+        return
+    end
 
     if is_running() then
 		if not daip or not cn_port then luci.http.status(500, "Switch Faild") return end
@@ -1194,7 +1221,7 @@ end
 function action_switch_dashboard()
 	local switch_name = luci.http.formvalue("name")
 	local switch_type = luci.http.formvalue("type")
-	local state = luci.sys.call(string.format('/usr/share/openclash/openclash_download_dashboard.sh "%s" "%s" >/dev/null 2>&1', switch_name, switch_type))
+	local state = luci.sys.call(string.format('/usr/share/openclash/openclash_download_dashboard.sh %s %s >/dev/null 2>&1', shell_quote(switch_name), shell_quote(switch_type)))
 	if switch_name == "Dashboard" and tonumber(state) == 1 then
 		if switch_type == "Official" then
 			uci:set("openclash", "config", "dashboard_type", "Official")
@@ -2878,7 +2905,7 @@ function action_generate_pac()
             file:write(new_pac_content)
             file:close()
             
-            luci.sys.call("chmod 644 " .. pac_file_path)
+            luci.sys.call(string.format("chmod 644 %s", shell_quote(pac_file_path)))
         else
             result.error = "Failed to write PAC file"
             luci.http.prepare_content("application/json")
@@ -2886,7 +2913,7 @@ function action_generate_pac()
             return
         end
     else
-        luci.sys.call(string.format("find %s -name 'pac_*' -type f ! -name '%s' -delete 2>/dev/null", pac_dir, pac_filename))
+        luci.sys.call(string.format("find %s -name 'pac_*' -type f ! -name %s -delete 2>/dev/null", shell_quote(pac_dir), shell_quote(pac_filename)))
     end
     
     local pac_url = generate_pac_url_with_client_info(pac_filename, random_suffix)
@@ -2980,8 +3007,8 @@ function generate_pac_content(proxy_ip, proxy_port, auth_user, auth_pass)
     if nixio.fs.access(ipv4_file) then
         local content = fs.readfile(ipv4_file)
         if content then
-            for line in content:gmatch("[^\r\n]+") do
-                line = line:match("^%s*(.-)%s*$")
+            for raw_line in content:gmatch("[^\r\n]+") do
+                local line = raw_line:match("^%s*(.-)%s*$")
                 if line and line ~= "" and not line:match("^//") and not line:match("^#") then
                     local network, mask = line:match("([%d%.]+)/(%d+)")
                     if network and mask then
@@ -3019,8 +3046,8 @@ function generate_pac_content(proxy_ip, proxy_port, auth_user, auth_pass)
     if nixio.fs.access(ipv6_file) then
         local content = fs.readfile(ipv6_file)
         if content then
-            for line in content:gmatch("[^\r\n]+") do
-                line = line:match("^%s*(.-)%s*$")
+            for raw_line in content:gmatch("[^\r\n]+") do
+                local line = raw_line:match("^%s*(.-)%s*$")
                 if line and line ~= "" and not line:match("^//") and not line:match("^#") then
                     local prefix, prefix_len = line:match("([:%da-fA-F]+)/(%d+)")
                     if prefix and prefix_len then
@@ -3287,15 +3314,15 @@ function action_upload_config()
         return
     end
     
-    luci.sys.call("mkdir -p " .. config_dir)
+    luci.sys.call(string.format("mkdir -p %s", shell_quote(config_dir)))
     
     local fp = io.open(target_path, "w")
     if fp then
         fp:write(upload)
         fp:close()
         
-        luci.sys.call(string.format("chmod 644 '%s'", target_path))
-        luci.sys.call(string.format("chown root:root '%s'", target_path))
+        luci.sys.call(string.format("chmod 644 %s", shell_quote(target_path)))
+        luci.sys.call(string.format("chown root:root %s", shell_quote(target_path)))
         
         local written_content = fs.readfile(target_path)
         if not written_content or string.len(written_content) ~= file_size then
@@ -3479,7 +3506,7 @@ function action_config_file_save()
     local backup_file = nil
     if nixio.fs.access(config_file) then
         backup_file = config_file .. ".backup." .. os.time()
-        local backup_success = luci.sys.call(string.format("cp '%s' '%s'", config_file, backup_file))
+        local backup_success = luci.sys.call(string.format("cp %s %s", shell_quote(config_file), shell_quote(backup_file)))
         if backup_success ~= 0 then
             luci.http.prepare_content("application/json")
             luci.http.write_json({
@@ -3493,7 +3520,7 @@ function action_config_file_save()
     local success = fs.writefile(config_file, content)
     if not success then
         if backup_file then
-            luci.sys.call(string.format("mv '%s' '%s'", backup_file, config_file))
+            luci.sys.call(string.format("mv %s %s", shell_quote(backup_file), shell_quote(config_file)))
         end
 
         luci.http.prepare_content("application/json")
@@ -3507,7 +3534,7 @@ function action_config_file_save()
     local written_content = fs.readfile(config_file)
     if written_content ~= content then
         if backup_file then
-            luci.sys.call(string.format("mv '%s' '%s'", backup_file, config_file))
+            luci.sys.call(string.format("mv %s %s", shell_quote(backup_file), shell_quote(config_file)))
         end
 
         luci.http.prepare_content("application/json")
@@ -3519,9 +3546,9 @@ function action_config_file_save()
     end
 
     if not is_overwrite then
-        luci.sys.call(string.format("chmod 644 '%s'", config_file))
+        luci.sys.call(string.format("chmod 644 %s", shell_quote(config_file)))
     end
-    luci.sys.call(string.format("chown root:root '%s'", config_file))
+    luci.sys.call(string.format("chown root:root %s", shell_quote(config_file)))
 
     if backup_file then
         luci.sys.call(string.format([[
