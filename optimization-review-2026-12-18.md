@@ -199,7 +199,7 @@ dns: { listen: 0.0.0.0:7874, ... }
 
 ## 5. 已直接修改的脚本（低风险，均已实测）
 
-改动仅限 `little/train`，共 2 个文件。**未改动任何 yaml / zashboard json / OpenClash 脚本**（依团队约定，这些需在设备或交叉编译环境验证后再落地）。
+改动仅限 `little/train`，共 2 个文件。yaml / zashboard json **仍未改动**（依团队约定，这些需在设备或交叉编译环境验证后再落地）；OpenClash 的代码级修复见第 8 节。
 
 ### 5.1 `train/train.py`
 
@@ -270,3 +270,51 @@ pause
 - **不要**为了"看起来更规范"给 yaml 加 `proxy-groups` 里没有的组、或调整规则顺序——顺序即语义，任何重排都要拿真实流量验证。
 - **不要**直接给 `train.py` 加命令行参数/配置文件来"提升可扩展性"：当前 `train.bat` + 固定文件名的工作流是作者的教学路径，加参数会破坏视频教程与用户既有习惯；把路径写成常量即可。
 - **不要**把 OpenClash 的 `log.sh` 之类公共函数改成"更现代"的实现——它被 25 个脚本 source，行为差异会以极难定位的方式扩散。
+
+---
+
+## 8. 落地记录
+
+| 批次 | 仓库 | commit | 内容 |
+|---|---|---|---|
+| 一 | little | `4e37199` | `train/train.py`、`train/train.bat` 的改动（见第 5 节）。该提交是会话初始化时的整仓快照提交，train 的两个文件在其中以新文件形式落地，工作区已无待提交差异 |
+| 二 | OpenClash | `8acc090` | 命令注入修复 + 启动状态返回码（下表） |
+
+### 8.1 8acc090 的改动清单
+
+| 文件 | 位置 | 改动 |
+|---|---|---|
+| `luasrc/controller/openclash.lua` | 新增 helper | `shell_quote()`（单引号闭合转义 `'\''`）、`json_escape()` |
+| 同上 | `core_download()` | `cdn_url` 先做 `^https?://` 白名单，再经 `shell_quote()` |
+| 同上 | `download_rule()` | `filename` 经 `shell_quote()`；空值返回 0（对齐脚本"0=失败"约定） |
+| 同上 | `action_update_config()` | `filename` 经 `shell_quote()` |
+| 同上 | `dler_login()` | email/passwd/token 走 `json_escape()`；`sub_info[v]` 走 `shell_quote()` |
+| 同上 | `sub_info_get()` | `sub_ua`/`sub_url` 经 `shell_quote()`；`subscription-userinfo` 行改为纯 Lua `string.match` 提取，删除 `echo '%s' \| grep` |
+| 同上 | `action_switch_rule_mode()` | 增加 `rule/global/direct/script` 白名单，非法值与空值返回 400 |
+| `luasrc/model/cbi/openclash/config-subscribe-edit.lua` | 模板列表 | 删除 `echo '%s' \| awk`，改 `l:match("^([^,]*)")`，并补 `io.open` 失败保护 |
+| `root/etc/init.d/openclash` | `start_fail()` | `exit 0` → `exit 1`，失败信息写在 `stop` 之后（`stop_service` 会清空 start log） |
+| 同上 | `start_service()` | 末尾由无条件 `echo "OpenClash Already Start!"` 改为：等最多 5 s 让 procd 拉起核心，按 `pidof clash` 输出成功/失败并 `return 0/1` |
+
+### 8.2 验证方式
+
+- `sh -n root/etc/init.d/openclash` 通过（busybox 兼容语法未破坏）。
+- `controller/openclash.lua`、`config-subscribe-edit.lua` 经 luaparser AST 解析通过（`luasrc/openclash.lua` 的解析失败为改动前既有现象，与本次无关）。
+- 在真实 Lua 运行时（Lua 5.5）跑过 helper 自测：
+  - `shell_quote("/etc/openclash/config/my config.yaml")` → `'/etc/openclash/config/my config.yaml'`（正常值不变）；
+  - `shell_quote("x';reboot;'")` → `'x'\'';reboot;'\'''`；并在 bash 里实测：旧写法会执行 `touch /tmp/pwned`，新写法只把它当字面量打印；
+  - `json_escape('a"b\c\nd')` → `a\"b\\c d`；
+  - 订阅头提取结果与旧 `grep` 逐字节一致（`upload=123456` / `expire=1900000000` 正确解析）；
+  - 白名单对 `rule/global/direct/script` 放行，对 `rule"; reboot; #` 与 `nil` 拒绝。
+
+### 8.3 仍需设备验证（本轮未验证）
+
+1. 面板"下载规则""更新配置""切换运行模式"三条链路的功能回归（注入修复直接改了这三处）。
+2. 订阅信息弹窗能否正常显示流量/到期时间（改动替换了取数实现）。
+3. `/etc/init.d/openclash start` 在"配置缺失""核心缺失""正常启动"三种情况下的退出码与 LuCI 提示是否符合预期；尤其要确认 procd 异步拉起场景下 5 s 的等待是否足够（低端设备可观察是否误报失败）。
+4. DLer 登录/添加订阅（`dler_login`）在真实账号下是否仍能成功写入 uci。
+
+### 8.4 仍然只给建议、未改动的部分
+
+- `yaml/*.yaml` 的 `fake-ip-range`、`secret`、`external-controller`、Telegram 死规则（Y1–Y3/Y6）。
+- `zashboard/zashboard-20250417.json` 的敏感信息与冗余图标（Z1–Z4）。
+- OpenClash 的结构性重构（S1/S2/S5）与 `kill_clash` 优雅退出、锁文件、watchdog（R2/R4/R5）。
