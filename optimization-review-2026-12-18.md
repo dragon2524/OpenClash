@@ -318,3 +318,68 @@ pause
 - `yaml/*.yaml` 的 `fake-ip-range`、`secret`、`external-controller`、Telegram 死规则（Y1–Y3/Y6）。
 - `zashboard/zashboard-20250417.json` 的敏感信息与冗余图标（Z1–Z4）。
 - OpenClash 的结构性重构（S1/S2/S5）与 `kill_clash` 优雅退出、锁文件、watchdog（R2/R4/R5）。
+
+---
+
+## 9. 第二轮：注入面复扫与工具基线（2026-12-19）
+
+### 9.1 提交
+
+| 仓库 | commit | 内容 |
+|---|---|---|
+| OpenClash | `5681149` | 剩余注入面 + Lua 非法转义 + watchdog 判断失效 + 循环变量 |
+| little | `31035ac` | `tools/check_yaml.py` 只读一致性检查脚本 |
+
+### 9.2 本轮新发现并修复的真实缺陷
+
+| 位置 | 问题 | 影响 |
+|---|---|---|
+| `luasrc/openclash.lua:280/283/286` | `grep -Eo 'inet [0-9\.]+'` 中 `\.` 是 **Lua 非法转义** | 该文件无法通过任何 Lua 编译器 → `require "luci.openclash"` 直接失败。改为 `\\.`，运行时字符串仍是 `[0-9\.]`，行为不变 |
+| `openclash_watchdog.sh:299` | `[ -n "$(...)" "]"` 缺空格 | `[` 报 `missing ]`，返回 2 → **UPnP 排除分支永不执行**，且每轮 watchdog 打一行错误 |
+| `controller:3011`、`config-subscribe-edit:117` | 给 `for` 控制变量赋值 | Lua 5.4+ 下编译失败（"assign to const variable"）。改为局部变量 |
+
+已核实**不是**缺陷：`yml_proxys_set.sh:2088` 的 `${UCI_SET}rule_source="1"` 看似大小写笔误，实际 `rule_source` 是全局 `openclash.config` 的"启用第三方规则"开关（`config-overwrite.lua:349`、`openclash_rule.sh:138` 均按全局读取），保持原样。
+
+### 9.3 剩余注入面（已修 / 未修）
+
+本轮已修：`coreup`、`action_one_key_update`、`action_switch_dashboard`、PAC 的 `mkdir/chmod/find`、`config_file/backup_file` 的 `cp/mv/chmod/chown`、DLer 登录/签到日志（`info.msg`、`info.data.checkin` 来自远端 JSON）。
+
+仍保留（低风险，未改，理由附后）：
+
+| 位置 | 形态 | 未改原因 |
+|---|---|---|
+| `controller:427,917,948,999,1022,1095,1096,2511` | `-H "Authorization: Bearer %s"` 中的 `dase`（secret） | 值来自本机 uci，攻击者需先控制配置；改成 `-H %s` 是一次性 8 处机械替换，建议与下一次功能改动合并 |
+| `controller:1112` | `cat /proc/%s/status` 的 pid | 来自 `pidof`，纯数字 |
+| `rule-providers-settings.lua:112,169`、`rule-providers-manage.lua:53-60`、`game-rules-manage.lua:53,55` | `grep '...,%s$' /usr/share/openclash/res/*.list` | 值来自随包发布的静态清单，非外部输入 |
+| `yml_rules_change.sh:20-21` | `eval "$cache_var=\"$(cat '$file')\""` | 变量名与文件路径均由脚本自身构造，`/tmp` 下缓存文件名不含引号 |
+| `controller:3554` 起的 heredoc 脚本 | `dirname '%s'` | 同上，路径来自 uci 配置 |
+
+### 9.4 shellcheck 基线（0.10.0，33 个 shell 文件）
+
+| 时点 | 总数 | error | warning | info | style |
+|---|---|---|---|---|---|
+| 修复前 | 1326 | 102 | 502 | 425 | 297 |
+| 修复后 | 1362 | 98 | 512 | 435 | 317 |
+
+总数上升是因为 watchdog 的语法错误修好后，shellcheck 才继续分析该文件其余部分。error 级里 57 条 SC2281 + 39 条 SC2271 集中在 `yml_proxys_set.sh:2088-2100` 的 `${uci_set}xxx=...` 动态变量名写法，属有意的 hack，不是缺陷。
+
+**CI 可行性**：可接入，但不建议一上来就全量 gate。推荐阶梯：
+1. 先 gate `sh -n` / `bash -n` 语法（当前 100% 通过，零误报）；
+2. 再对 **改动文件** 跑 `shellcheck --severity=error --exclude=SC2271,SC2281`；
+3. 最后逐步消减 SC2086（318 条未加引号）后放开 `--severity=warning`。
+
+### 9.5 luacheck 基线
+
+本环境装不上 luacheck（无 root、无 luarocks，`codeload.github.com` 拉源码只返回 14 字节），**未取得 luacheck 数据，不做推测**。改用真实 Lua 编译器做等价基线：`load()` 全量编译 `luasrc/**/*.lua`，**改前 20/23 通过，改后 23/23 通过**。CI 里 `sudo apt install lua-check` 或 `luarocks install luacheck` 即可，但要先写 `.luacheckrc` 声明 `luci`、`nixio`、`fs` 等全局，否则 undefined global 会淹没输出。
+
+### 9.6 set_firewall 拆分可行性
+
+实测：单函数 **1540 行**，`nft` 245 处、`iptables` 135 处，内部只有 **3 个 `FW4` 判断**（不是两套完整并行的实现），引用 105 次全局配置变量（端口/`interface_name`/`en_mode` 等）。函数内已有清晰的注释分节：china ip route / lan_ac / wan ac / local / common ports / bypass gateway / intranet allowed / tcp / udp / router self proxy udp。
+
+结论：**可行，但要分三步，且必须保持单进程**（用 `source` 拆文件，不能用子进程，否则 105 个全局变量要重新传参）。
+
+- 第 1 步（零行为风险）：按注释分节原地抽成 `fw_nft_route()` / `fw_nat_ac()` / `fw_port_rules()` 等，1540 → 5~6 个 200~300 行函数，仍在一个文件里。
+- 第 2 步：把 nft 与 iptables 两段各自移到 `firewall_nft.sh` / `firewall_ipt.sh`，公共取值抽成 `fw_common_*` getter。
+- 第 3 步（不建议现在做）：规则表驱动化。
+
+风险点：规则**顺序即语义**（ACL 与 bypass 的先后）；nft 与 iptables 需同步改（现在同函数内可见性好，拆开后容易漏改）；`} >/dev/null 2>&1` 会掩盖拆分引入的路径错误；验证必须对比拆分前后 `nft list ruleset` 与 `iptables-save` 的完整输出，覆盖 IPv4/IPv6、旁路由、mwan3 三类场景。
