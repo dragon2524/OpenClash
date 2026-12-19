@@ -113,10 +113,10 @@ o.rmempty     = true
 o:depends("sub_convert", "1")
 file = io.open("/usr/share/openclash/res/sub_ini.list", "r");
 if file then
-	for l in file:lines() do
-		l = l:gsub("\r$", "")
+	for raw_line in file:lines() do
+		-- 取逗号前的字段，用 Lua 直接解析，避免把文件内容拼进 shell 命令
+		local l = raw_line:gsub("\r$", "")
 		if l ~= "" then
-			-- 取逗号前的字段，用 Lua 直接解析，避免把文件内容拼进 shell 命令
 			o:value(string.match(l, "^([^,]*)") or l)
 		end
 	end
